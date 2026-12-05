@@ -534,7 +534,16 @@ const guidedUpload = async (
 
   const bucket = r2.name;
   const uploadDir = r2.upload;
-  const count = await guidedStep(() => uploadDirToR2(bucket, uploadDir), HINTS.upload, deps);
+  // The jurisdiction rides along only when set, so an app without one keeps the two-argument call.
+  const jurisdiction = r2.jurisdiction;
+  const count = await guidedStep(
+    () =>
+      jurisdiction === undefined
+        ? uploadDirToR2(bucket, uploadDir)
+        : uploadDirToR2(bucket, uploadDir, jurisdiction),
+    HINTS.upload,
+    deps
+  );
   if (count === ABORTED) return false;
 
   ctx.emit("deploy:phase", { phase: "upload", detail: `${String(count)} files` });
@@ -1087,7 +1096,9 @@ export const createDeployApi = (ctx: Ctx) => ({
     const manifest = assembleManifest(ctx, stage);
     let plan: InfraPlan;
     try {
-      plan = await planInfra(ctx, manifest);
+      // Teardown is by name, so a D1 database in another jurisdiction than the config declares must
+      // stay destroyable: the lenient preflight (the deploy path keeps the strict default).
+      plan = await planInfra(ctx, manifest, { strictJurisdiction: false });
     } catch (error) {
       ui.error(error instanceof Error ? error.message : String(error));
       return aborted(ctx, stage, startedAt);

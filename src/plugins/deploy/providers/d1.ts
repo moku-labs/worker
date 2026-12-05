@@ -48,7 +48,8 @@ export const parseD1DatabaseId = (output: string): string | undefined => {
 };
 
 /**
- * Provision a D1 database via `wrangler d1 create`, capture its id, and apply migrations.
+ * Provision a D1 database via `wrangler d1 create` (in its jurisdiction when it declares one), capture
+ * its id, and apply migrations.
  *
  * @param manifest - The D1 resource descriptor.
  * @param _ci - Whether running non-interactively.
@@ -62,7 +63,14 @@ export const provisionD1 = async (
   manifest: D1Manifest,
   _ci: boolean
 ): Promise<ProvisionOutcome> => {
-  const output = await runWrangler(["d1", "create", manifest.name]);
+  // `--jurisdiction` exists on `d1 create` only (a D1 jurisdiction is fixed at creation); the
+  // migrations call below and `deleteD1` carry none.
+  const output = await runWrangler([
+    "d1",
+    "create",
+    manifest.name,
+    ...(manifest.jurisdiction === undefined ? [] : ["--jurisdiction", manifest.jurisdiction])
+  ]);
   const id = parseD1DatabaseId(output);
 
   if (manifest.migrations) {

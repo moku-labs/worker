@@ -109,9 +109,12 @@ pluginConfigs.<name> — each flat with complete defaults; frozen after createAp
   kv:
     binding            string                   default "KV"   CF KV binding name.
 
-  d1:
-    binding            string                   default "DB"   D1 binding name.
-    migrations         string                   default ""     Migrations dir (deploy metadata only).
+  d1:                  keyed map { [key]: instance }, default {}
+    name               string                   required       Base D1 database name (stage-suffixed at deploy).
+    binding            string                   required       D1 binding name.
+    migrations         string                   optional       Migrations dir (deploy metadata only).
+    jurisdiction       "eu" | "fedramp"         optional       Created in this jurisdiction (deploy metadata only;
+                                                               set at creation, cannot be changed later).
 
   queues:
     producers          string[]                 default []     Queue names produced to (deploy metadata).
@@ -119,10 +122,13 @@ pluginConfigs.<name> — each flat with complete defaults; frozen after createAp
                          Declarative consumer handler; awaited per message in consume(). Return = ack,
                          throw = retry.
 
-  storage:
-    bucket             string                   default "ASSETS"   R2 bucket binding name.
-    upload             string                   default ""         Dir uploaded at deploy time (deploy
+  storage:             keyed map { [key]: instance }, default {}
+    name               string                   required           Base R2 bucket name (stage-suffixed at deploy).
+    binding            string                   required           R2 bucket binding name.
+    upload             string                   optional           Dir uploaded at deploy time (deploy
                                                                    metadata only).
+    jurisdiction       "eu" | "fedramp"         optional           Bucket created, bound and uploaded to in this
+                                                                   jurisdiction (deploy metadata only).
 
   durableObjects:
     bindings           Record<string, string>   default {}     logical name → CF DO binding name.
@@ -254,7 +260,7 @@ d1  — Standard · @moku-labs/worker · depends: [bindingsPlugin]
 Thin typed wrappers over D1's prepare().bind(). Not an ORM. No state, no events, no lifecycle.
 D1Database / D1PreparedStatement / D1Result are ambient @cloudflare/workers-types globals.
 
-Config (D1.Config):  { binding: string; migrations: string }    defaults { binding: "DB", migrations: "" }
+Config (D1.Config):  Record<string, { name: string; binding: string; migrations?: string; jurisdiction?: "eu" | "fedramp"; default?: boolean }>   default {}
 State:   none
 Events:  none. Ctx typed PluginCtx<Config, Record<string, never>, WorkerEvents>.
 
@@ -265,7 +271,8 @@ API (app.d1) — env-first:
   batch(env, stmts: D1PreparedStatement[]): Promise<D1Result[]>   atomic, one round-trip; order preserved.
                                                           Build stmts via prepare(env). NOT raw SQL.
   prepare(env): D1Database                                resolve the D1Database to build statements.
-  deployManifest(): { kind: "d1"; binding: string; migrations: string }   build-time, NO env.
+  deployManifest(): Array<{ kind: "d1"; name: string; binding: string; migrations?: string; jurisdiction?: "eu" | "fedramp" }>
+                                                          build-time, NO env; optional keys absent when unset.
 
 Type namespace: D1.Config, D1.DeployManifest, D1.Api, D1.D1Ctx.
 
@@ -301,7 +308,7 @@ R2 object storage behind a provider-adapter seam (StorageProvider). Two impls be
 the real R2-backed provider (providers/r2.ts) and an in-memory test double (providers/memory.ts). The
 public API is identical regardless. No state, no events, no lifecycle. R2 types are ambient globals.
 
-Config (StorageConfig):  { upload: string; bucket: string }       defaults { upload: "", bucket: "ASSETS" }
+Config (StorageConfig):  Record<string, { name: string; binding: string; upload?: string; jurisdiction?: "eu" | "fedramp"; default?: boolean }>   default {}
 State:   none
 Events:  none
 
@@ -311,7 +318,8 @@ API (app.storage) — env-first; bucket resolved per call via the provider:
                                                    | string | Blob | null.
   delete(env, key): Promise<void>                  key may be string or string[]; absent keys no-op.
   list(env, opts?: R2ListOptions): Promise<R2Objects>   prefix/limit/cursor/delimiter; .objects/.truncated/.cursor.
-  deployManifest(): { readonly kind: "r2"; readonly bucket: string; readonly upload: string }   build-time, NO env.
+  deployManifest(): Array<{ kind: "r2"; name: string; binding: string; upload?: string; jurisdiction?: "eu" | "fedramp" }>
+                                                   build-time, NO env; optional keys absent when unset.
 
 Types (Storage namespace): StorageApi, StorageConfig, StorageManifest, StorageProvider.
 NOTE the seam is KEY-first (provider.get(key)) while the public API is ENV-first (api.get(env, key)).
@@ -391,12 +399,17 @@ API (app.deploy):
                                                    config file is left untouched.
 
 Provisioning + wrangler config per resource:
-  storage {r2}     r2 bucket create <bucket>; if upload: r2 object put per file       → r2_buckets
+  storage {r2}     r2 bucket create <name> [--jurisdiction <j>]; if upload: r2 object put per file
+                   (+ --jurisdiction <j>)                                              → r2_buckets (+ jurisdiction)
   kv {kv}          kv namespace create <binding>                                       → kv_namespaces
-  d1 {d1}          d1 create <binding>; if migrations: d1 migrations apply --local     → d1_databases
+  d1 {d1}          d1 create <name> [--jurisdiction <j>]; if migrations: d1 migrations apply --local
+                                                                                       → d1_databases (no jurisdiction key)
   queues {queue}   queues create <producer> per producer                              → queues.producers
   durableObjects {do}  none — config-only (no wrangler do create exists)              → durable_objects
   (R2/D1 names lower-case the binding; queue bindings upper-case the producer; id/database_id written "".)
+  Jurisdiction (storage/d1 instance option "eu" | "fedramp"): R2 lists once per declared jurisdiction
+  (header cf-r2-jurisdiction) and creates/uploads/deletes with --jurisdiction; D1 takes the flag on create
+  only. An existing D1 in another jurisdiction stops the preflight (destroy() skips that check).
 
 ────────────────────────────────────────────────────────────────────────────
 cli  — Standard · @moku-labs/worker (node-only, tree-shaken) · depends: [deployPlugin]
@@ -698,7 +711,7 @@ await app.deploy.run({
   manifest: {
     name: "legacy-worker",
     compatibilityDate: "2026-06-17",
-    resources: [{ kind: "kv", binding: "CACHE" }]
+    resources: [{ kind: "kv", name: "legacy-cache", binding: "CACHE" }]
   }
 });
 ```

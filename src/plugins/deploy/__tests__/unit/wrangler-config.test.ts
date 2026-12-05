@@ -97,6 +97,51 @@ describe("writeWranglerConfig", () => {
       expect(r2s).toContainEqual({ binding: "ASSETS", bucket_name: "tracker-assets" });
     });
 
+    it("writes exactly { binding, bucket_name } for an r2 resource without a jurisdiction", async () => {
+      const manifest: ExternalManifest = {
+        name: "w",
+        compatibilityDate: "2026-06-17",
+        resources: [{ kind: "r2", name: "tracker-assets", binding: "ASSETS" }]
+      };
+
+      await writeWranglerConfig(configPath(), manifest);
+
+      // Bug caught: a `jurisdiction: undefined`/extra key changes the config of every app that sets none.
+      expect(readConfig().r2_buckets).toEqual([
+        { binding: "ASSETS", bucket_name: "tracker-assets" }
+      ]);
+    });
+
+    it("writes the r2 jurisdiction into the binding (last key) when the resource has one", async () => {
+      const manifest: ExternalManifest = {
+        name: "w",
+        compatibilityDate: "2026-06-17",
+        resources: [{ kind: "r2", name: "tracker-assets", binding: "ASSETS", jurisdiction: "eu" }]
+      };
+
+      await writeWranglerConfig(configPath(), manifest);
+
+      // Bug caught: the Worker binds a bucket name that does not exist in the default jurisdiction.
+      const entries = readConfig().r2_buckets as Array<Record<string, string>>;
+      expect(entries).toEqual([
+        { binding: "ASSETS", bucket_name: "tracker-assets", jurisdiction: "eu" }
+      ]);
+      expect(Object.keys(entries[0] ?? {})).toEqual(["binding", "bucket_name", "jurisdiction"]);
+    });
+
+    it("never writes a jurisdiction key into d1_databases, even when the resource carries one", async () => {
+      const manifest: ExternalManifest = {
+        name: "w",
+        compatibilityDate: "2026-06-17",
+        resources: [{ kind: "d1", name: "tracker-db", binding: "DB", jurisdiction: "eu" }]
+      };
+
+      await writeWranglerConfig(configPath(), manifest);
+
+      // Bug caught: an unknown key in `d1_databases` (a D1 binding has no jurisdiction field).
+      expect(readConfig().d1_databases).toEqual([{ binding: "DB", database_name: "tracker-db" }]);
+    });
+
     it("writes d1_databases for d1 resources (database_name from resource name)", async () => {
       const manifest: ExternalManifest = {
         name: "w",

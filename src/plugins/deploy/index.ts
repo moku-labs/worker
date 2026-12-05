@@ -17,6 +17,8 @@ import { storagePlugin } from "../storage";
 import { createDeployApi } from "./api";
 import type { Config } from "./types";
 
+export type { Jurisdiction } from "./types";
+
 /** Typed default — no inline `as` cast in config (R6 / spec/11 §Part 2). */
 const defaultConfig: Config = {
   configFile: "wrangler.jsonc",

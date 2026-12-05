@@ -156,8 +156,10 @@ kv — thin env-first wrapper over one KV namespace | Tier: Micro | Entry: @moku
   Events: none.
 
 d1 — typed wrappers over D1 prepare().bind() (not an ORM) | Tier: Standard | Entry: @moku-labs/worker |
-  API: query<T>, first<T>, run, batch, prepare, deployManifest |
-  Config: binding: string = "DB", migrations: string = "" | Depends: [bindings] | Events: none.
+  API: query<T>, first<T>, run, batch, prepare, use(key), deployManifest |
+  Config: keyed map { [key]: { name: string; binding: string; migrations?: string;
+  jurisdiction?: "eu" | "fedramp"; default?: boolean } } = {} (a D1 jurisdiction is set at creation and
+  cannot be changed) | Depends: [bindings] | Events: none.
 
 queues — Cloudflare Queues producer + consumer | Tier: Standard | Entry: @moku-labs/worker |
   API: send, sendBatch, consume(batch, env, exec), deployManifest |
@@ -165,8 +167,9 @@ queues — Cloudflare Queues producer + consumer | Tier: Standard | Entry: @moku
   Depends: [bindings] | Events: emits queue:message (local).
 
 storage — R2 object storage behind a provider-adapter seam | Tier: Complex | Entry: @moku-labs/worker |
-  API: get, put, delete, list, deployManifest |
-  Config: bucket: string = "ASSETS", upload: string = "" | Depends: [bindings] | Events: none.
+  API: get, put, delete, list, use(key), deployManifest |
+  Config: keyed map { [key]: { name: string; binding: string; upload?: string;
+  jurisdiction?: "eu" | "fedramp"; default?: boolean } } = {} | Depends: [bindings] | Events: none.
 
 durableObjects — resolve DO stubs off env; ship defineDurableObject base class | Tier: Standard |
   Entry: @moku-labs/worker | API: get(env, logicalName, idName) → DurableObjectStub (sync),
@@ -234,12 +237,14 @@ type WorkerEvents = { ...the 5 global events above... };
 
 From @moku-labs/worker:
 ```typescript
+type Jurisdiction = "eu" | "fedramp";
 type ResourceManifest =
-  | { kind: "r2"; bucket: string; upload?: string }
-  | { kind: "kv"; binding: string }
-  | { kind: "d1"; binding: string; migrations?: string }
-  | { kind: "queue"; producers: string[] }
-  | { kind: "do"; bindings: Record<string, string> };
+  | { kind: "r2"; name: string; binding: string; upload?: string; jurisdiction?: Jurisdiction }
+  | { kind: "kv"; name: string; binding: string }
+  | { kind: "d1"; name: string; binding: string; migrations?: string; jurisdiction?: Jurisdiction }
+  | { kind: "queue"; name: string; binding: string; consumer?: boolean; maxBatchTimeout?: number }
+  | { kind: "do"; binding: string; className: string }
+  | { kind: "turn"; name: string; keyIdBinding: string; apiTokenBinding: string; verifyPath: string | false };
 type ExternalManifest = { name: string; compatibilityDate: string; resources: ResourceManifest[] };
 ```
 

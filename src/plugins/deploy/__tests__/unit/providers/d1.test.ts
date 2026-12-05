@@ -50,6 +50,25 @@ describe("provisionD1", () => {
       id: "uuid-1234"
     });
   });
+
+  it("creates an unrestricted database with exactly the old argument array", async () => {
+    await provisionD1({ kind: "d1", name: "tracker-db", binding: "DB" }, false);
+
+    expect(runWrangler).toHaveBeenLastCalledWith(["d1", "create", "tracker-db"]);
+  });
+
+  it("creates a database in its jurisdiction with --jurisdiction <j>", async () => {
+    // Bug caught: the EU database is created in the default jurisdiction and can never be moved.
+    await provisionD1({ kind: "d1", name: "tracker-db", binding: "DB", jurisdiction: "eu" }, false);
+
+    expect(runWrangler).toHaveBeenLastCalledWith([
+      "d1",
+      "create",
+      "tracker-db",
+      "--jurisdiction",
+      "eu"
+    ]);
+  });
 });
 
 describe("deleteD1", () => {

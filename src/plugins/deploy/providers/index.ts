@@ -33,8 +33,8 @@ export type ProvisionDeps = {
  * @returns The provisioning outcome — `{ id }` for kv/d1/turn (+ turn's pending secrets), `{}` for r2/queue/do.
  * @example
  * ```ts
- * const { id } = await provisionResource({ kind: "kv", binding: "CACHE" }, false);
- * await provisionResource({ kind: "r2", bucket: "ASSETS" }, false); // {}
+ * const { id } = await provisionResource({ kind: "kv", name: "cache", binding: "CACHE" }, false);
+ * await provisionResource({ kind: "r2", name: "assets", binding: "ASSETS", jurisdiction: "eu" }, false); // {}
  * ```
  */
 export const provisionResource = async (
@@ -104,7 +104,10 @@ export const destroyResource = async (ref: ProvisionedRef, deps?: ProvisionDeps)
       return;
     }
     case "r2": {
-      await deleteR2(resource.name);
+      // One argument when the bucket has no jurisdiction, so its call shape never changes.
+      await (resource.jurisdiction === undefined
+        ? deleteR2(resource.name)
+        : deleteR2(resource.name, resource.jurisdiction));
       return;
     }
     case "queue": {

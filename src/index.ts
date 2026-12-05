@@ -92,6 +92,7 @@ export { deployPlugin } from "./plugins/deploy";
 export type {
   DeployReport,
   ExternalManifest,
+  Jurisdiction,
   ResourceManifest,
   SeedConfig
 } from "./plugins/deploy/types";

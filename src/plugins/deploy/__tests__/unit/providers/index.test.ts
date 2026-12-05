@@ -47,6 +47,22 @@ describe("destroyResource", () => {
     expect(runWranglerYes).toHaveBeenCalledWith(["r2", "bucket", "delete", "files-dev"]);
   });
 
+  it("passes the bucket's jurisdiction to the R2 delete", async () => {
+    // Bug caught: teardown asks the default jurisdiction for a bucket that lives in the EU.
+    await destroyResource({
+      resource: { kind: "r2", name: "files-dev", binding: "FILES", jurisdiction: "eu" }
+    });
+
+    expect(runWranglerYes).toHaveBeenCalledWith([
+      "r2",
+      "bucket",
+      "delete",
+      "files-dev",
+      "--jurisdiction",
+      "eu"
+    ]);
+  });
+
   it("routes a queue ref to queues delete (auto-confirmed)", async () => {
     await destroyResource({ resource: { kind: "queue", name: "jobs-dev", binding: "JOBS" } });
 

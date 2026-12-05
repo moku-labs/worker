@@ -164,16 +164,30 @@ export type Config = {
 };
 
 /**
+ * A Cloudflare data jurisdiction an R2 bucket or a D1 database can be restricted to. Set on a
+ * storage or d1 instance, carried through its `deployManifest()` and passed to the create, delete and
+ * upload commands, the generated `r2_buckets` binding, and the infra preflight. It is fixed when the
+ * resource is created and cannot be changed afterwards.
+ *
+ * @example
+ * ```ts
+ * const jurisdiction: Jurisdiction = "eu";
+ * ```
+ */
+export type Jurisdiction = "eu" | "fedramp";
+
+/**
  * Discriminated union of per-INSTANCE resource descriptors. Each resource plugin's `deployManifest()`
  * returns an ARRAY of these (one per configured instance). `name` is the base Cloudflare resource
  * name (stage-suffixed downstream via {@link stageName}); `binding` is the stable env var. Durable
  * Objects carry no provisioned `name` — they ship with the Worker script — and declare the exported
- * `className` instead.
+ * `className` instead. An r2 or d1 descriptor may carry a {@link Jurisdiction}; the key is absent
+ * (never `undefined`) when the instance sets none.
  */
 export type ResourceManifest =
-  | { kind: "r2"; name: string; binding: string; upload?: string }
+  | { kind: "r2"; name: string; binding: string; upload?: string; jurisdiction?: Jurisdiction }
   | { kind: "kv"; name: string; binding: string }
-  | { kind: "d1"; name: string; binding: string; migrations?: string }
+  | { kind: "d1"; name: string; binding: string; migrations?: string; jurisdiction?: Jurisdiction }
   | { kind: "queue"; name: string; binding: string; consumer?: boolean; maxBatchTimeout?: number }
   | { kind: "do"; binding: string; className: string }
   | {
@@ -525,6 +539,9 @@ export type Api = {
    * diff against the assembled manifest, and report the plan. Writes nothing.
    *
    * @returns The infra plan (existing vs missing resources, with captured ids).
+   * @throws {Error} When a d1 instance declares a jurisdiction and a database of the same
+   *   (stage-qualified) name already exists in another jurisdiction (or none): a D1 jurisdiction is
+   *   set at creation and cannot be changed.
    * @example
    * ```ts
    * const plan = await app.deploy.checkInfra();

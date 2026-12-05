@@ -57,6 +57,29 @@ describe("provisionR2", () => {
       provisionR2({ kind: "r2", name: "tracker-bucket", binding: "BUCKET" }, true)
     ).resolves.toBeUndefined();
   });
+
+  it("creates an unrestricted bucket with exactly the old argument array", async () => {
+    await provisionR2({ kind: "r2", name: "tracker-files", binding: "ASSETS" }, false);
+
+    expect(runWrangler).toHaveBeenLastCalledWith(["r2", "bucket", "create", "tracker-files"]);
+  });
+
+  it("creates a bucket in its jurisdiction with --jurisdiction <j>", async () => {
+    // Bug caught: an EU bucket is created in the default jurisdiction.
+    await provisionR2(
+      { kind: "r2", name: "tracker-files", binding: "ASSETS", jurisdiction: "eu" },
+      false
+    );
+
+    expect(runWrangler).toHaveBeenLastCalledWith([
+      "r2",
+      "bucket",
+      "create",
+      "tracker-files",
+      "--jurisdiction",
+      "eu"
+    ]);
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -78,6 +101,20 @@ describe("deleteR2", () => {
     );
 
     await expect(deleteR2("tracker-files-dev")).rejects.toThrow(/not empty/u);
+  });
+
+  it("passes --jurisdiction <j> when the bucket lives in one", async () => {
+    // Bug caught: teardown asks the default jurisdiction for a bucket that lives in the EU.
+    await deleteR2("tracker-files-dev", "eu");
+
+    expect(runWranglerYes).toHaveBeenLastCalledWith([
+      "r2",
+      "bucket",
+      "delete",
+      "tracker-files-dev",
+      "--jurisdiction",
+      "eu"
+    ]);
   });
 });
 
@@ -118,5 +155,52 @@ describe("uploadDirToR2", () => {
     await uploadDirToR2("ASSETS", tmpDir);
 
     expect(runWrangler).toHaveBeenCalledWith(expect.arrayContaining(["r2", "object", "put"]));
+  });
+
+  it("puts each file with exactly the old argument array when no jurisdiction is given", async () => {
+    const file = path.join(tmpDir, "index.html");
+    await writeFile(file, "<html/>");
+
+    await uploadDirToR2("ASSETS", tmpDir);
+
+    expect(runWrangler).toHaveBeenLastCalledWith([
+      "r2",
+      "object",
+      "put",
+      "ASSETS/index.html",
+      "--file",
+      file
+    ]);
+  });
+
+  it("passes --jurisdiction <j> after --file on every put", async () => {
+    // Bug caught: files are put into a default-jurisdiction bucket that does not exist.
+    const first = path.join(tmpDir, "a.txt");
+    const second = path.join(tmpDir, "b.txt");
+    await writeFile(first, "a");
+    await writeFile(second, "b");
+
+    await uploadDirToR2("ASSETS", tmpDir, "eu");
+
+    expect(runWrangler).toHaveBeenCalledWith([
+      "r2",
+      "object",
+      "put",
+      "ASSETS/a.txt",
+      "--file",
+      first,
+      "--jurisdiction",
+      "eu"
+    ]);
+    expect(runWrangler).toHaveBeenCalledWith([
+      "r2",
+      "object",
+      "put",
+      "ASSETS/b.txt",
+      "--file",
+      second,
+      "--jurisdiction",
+      "eu"
+    ]);
   });
 });

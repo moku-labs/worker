@@ -201,6 +201,23 @@ describe("listExisting", () => {
       expect(existing.r2.has("kitto-assets")).toBe(true);
     });
 
+    it("indexes an item with no jurisdiction field under the jurisdiction it was requested for", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValue(
+            jsonResponse({ success: true, result: { buckets: [{ name: "kitto-eu" }] } })
+          )
+      );
+
+      const existing = await listExisting("token", "acc-123", R2_ONLY, ["eu"]);
+
+      // Bug caught: such a bucket is judged missing and the deploy tries to create it again.
+      expect(existing.r2.has(r2Key("kitto-eu", "eu"))).toBe(true);
+      expect(existing.r2.has("kitto-eu")).toBe(false);
+    });
+
     it("keeps the bucket's own reported jurisdiction over the requested one", async () => {
       vi.stubGlobal(
         "fetch",

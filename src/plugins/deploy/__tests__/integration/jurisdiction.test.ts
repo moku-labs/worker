@@ -44,7 +44,7 @@ vi.mock("node:fs", async importOriginal => {
 });
 
 import { writeFile } from "node:fs/promises";
-import { runWrangler } from "../../runner";
+import { runWrangler, runWranglerYes } from "../../runner";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Harness
@@ -160,5 +160,55 @@ describe("R2 jurisdiction through the real deploy pipeline", () => {
     expect(writtenConfig().r2_buckets).toEqual([
       { binding: "ANALYTICS_R2", bucket_name: BUCKET, jurisdiction: "eu" }
     ]);
+  });
+});
+
+describe("D1 jurisdiction mismatch through the real deploy pipeline", () => {
+  /** The stage-qualified database name: base "kitto-db" + stage "test". */
+  const DATABASE = "kitto-db-test";
+
+  it("stops the deploy before any create or wrangler deploy when the API reports null for an EU-declared database", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.endsWith("/user/tokens/verify")) {
+          return cloudflareResponse({ id: "token-1", status: "active" });
+        }
+        if (url.endsWith("/accounts/acc-1/d1/database")) {
+          // eslint-disable-next-line unicorn/no-null -- the Cloudflare list reports `null` for a default database
+          return cloudflareResponse([{ uuid: "db-uuid", name: DATABASE, jurisdiction: null }]);
+        }
+        throw new Error(`unexpected Cloudflare request: ${url}`);
+      })
+    );
+    const app = createApp({
+      config: { stage: "test", name: "kitto", compatibilityDate: "2026-06-17" },
+      plugins: [
+        storagePlugin,
+        kvPlugin,
+        d1Plugin,
+        queuesPlugin,
+        durableObjectsPlugin,
+        deployPlugin
+      ],
+      pluginConfigs: {
+        d1: { main: { name: "kitto-db", binding: "DB", jurisdiction: "eu" } }
+      }
+    });
+
+    // Bug caught: a null reported by the API is read as a match and an EU-declared app silently
+    // adopts a non-EU database.
+    await expect(app.deploy.run({ ci: true })).rejects.toMatchObject({
+      message:
+        `[worker] D1 database "${DATABASE}" exists in jurisdiction "default" but the config asks for "eu".\n` +
+        "  A D1 jurisdiction is set at creation and cannot be changed: use another name, or delete the database and deploy again."
+    });
+
+    const commands = [
+      ...vi.mocked(runWrangler).mock.calls.map(([args]) => args),
+      ...vi.mocked(runWranglerYes).mock.calls.map(([args]) => args)
+    ];
+    expect(commands.some(args => args[0] === "d1" && args[1] === "create")).toBe(false);
+    expect(commands.some(args => args[0] === "deploy")).toBe(false);
   });
 });

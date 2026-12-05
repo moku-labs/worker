@@ -184,7 +184,11 @@ const r2Jurisdictions = (
  * @throws {Error} When an existing database reports a jurisdiction other than the declared one.
  * @example
  * ```ts
- * assertD1Jurisdictions(manifest.resources, existing);
+ * const resources = [{ kind: "d1", name: "db-dev", binding: "DB", jurisdiction: "eu" }];
+ * const existing = { d1: new Map([["db-dev", "uuid-1"]]), d1Jurisdiction: new Map() }; // reports none
+ * assertD1Jurisdictions(resources, existing);
+ * // throws: [worker] D1 database "db-dev" exists in jurisdiction "default" but the config asks for "eu".
+ * //   A D1 jurisdiction is set at creation and cannot be changed: use another name, or delete the database and deploy again.
  * ```
  */
 const assertD1Jurisdictions = (
@@ -221,7 +225,6 @@ const assertD1Jurisdictions = (
  * @example
  * ```ts
  * const plan = await planInfra(ctx, manifest);
- * const teardown = await planInfra(ctx, manifest, { strictJurisdiction: false });
  * ```
  */
 export const planInfra = async (

@@ -144,13 +144,22 @@ export const createD1Api = (ctx: D1Ctx) => {
      */
     deployManifest: () =>
       Object.values(ctx.config).map(instance => {
-        const entry: { kind: "d1"; name: string; binding: string; migrations?: string } = {
+        const entry: {
+          kind: "d1";
+          name: string;
+          binding: string;
+          migrations?: string;
+          jurisdiction?: "eu" | "fedramp";
+        } = {
           kind: "d1",
           name: instance.name,
           binding: instance.binding
         };
         if (instance.migrations !== undefined) {
           entry.migrations = instance.migrations;
+        }
+        if (instance.jurisdiction !== undefined) {
+          entry.jurisdiction = instance.jurisdiction;
         }
         return entry;
       })

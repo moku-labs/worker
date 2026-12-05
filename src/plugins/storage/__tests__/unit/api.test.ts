@@ -223,6 +223,31 @@ describe("createStorageApi", () => {
       ]);
     });
 
+    it("carries `jurisdiction` to deploy when the instance sets it", () => {
+      const ctx = createMockCtx({
+        analytics: { name: "kitto-analytics", binding: "ANALYTICS_R2", jurisdiction: "eu" }
+      });
+      const api = createStorageApi(ctx);
+
+      const manifest = api.deployManifest();
+
+      expect(manifest).toEqual([
+        { kind: "r2", name: "kitto-analytics", binding: "ANALYTICS_R2", jurisdiction: "eu" }
+      ]);
+    });
+
+    it("has no `jurisdiction` key at all when the instance does not set it", () => {
+      const ctx = createMockCtx({
+        files: { name: "tracker-files", binding: "FILES", upload: "./public" }
+      });
+      const api = createStorageApi(ctx);
+
+      const [entry] = api.deployManifest();
+
+      expect(entry).toBeDefined();
+      expect("jurisdiction" in (entry ?? {})).toBe(false);
+    });
+
     it("does not resolve any binding off env (build-time only — no env access)", () => {
       const ctx = createMockCtx();
       const api = createStorageApi(ctx);
@@ -261,12 +286,18 @@ describe("createStorageApi", () => {
       >();
     });
 
-    it("deployManifest returns an array of { kind:'r2'; name; binding; upload? }", () => {
+    it("deployManifest returns an array of { kind:'r2'; name; binding; upload?; jurisdiction? }", () => {
       const ctx = createMockCtx();
       const api = createStorageApi(ctx);
 
       expectTypeOf(api.deployManifest).toEqualTypeOf<
-        () => Array<{ kind: "r2"; name: string; binding: string; upload?: string }>
+        () => Array<{
+          kind: "r2";
+          name: string;
+          binding: string;
+          upload?: string;
+          jurisdiction?: "eu" | "fedramp";
+        }>
       >();
     });
 

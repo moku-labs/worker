@@ -10,7 +10,7 @@ The plugin holds **no state**. The `D1Database` lives only in Cloudflare's per-r
 
 It depends on **`bindings`** (`bindingsPlugin`): every method calls `ctx.require(bindingsPlugin).require<D1Database>(env, pickInstance(ctx.config, key, "d1").binding)` to turn the request `env` plus the selected instance's binding name into a live `D1Database`. `bindings` is a regular plugin precisely so binding-family plugins like `d1` can declare it in `depends` and reach it through `ctx.require`.
 
-A `deployManifest()` method also exposes this plugin's deploy metadata (one `{ kind: "d1", name, binding, migrations? }` per configured database) so the deploy pipeline can read it without inspecting sibling plugin configs.
+A `deployManifest()` method also exposes this plugin's deploy metadata (one `{ kind: "d1", name, binding, migrations?, jurisdiction? }` per configured database) so the deploy pipeline can read it without inspecting sibling plugin configs.
 
 ## Configuration
 
@@ -22,6 +22,7 @@ A `deployManifest()` method also exposes this plugin's deploy metadata (one `{ k
 | `[key].name` | `string` | — | Base Cloudflare D1 database name (stage-suffixed at deploy); surfaced via `deployManifest()`. |
 | `[key].binding` | `string` | — | D1 binding name, as it appears in the request `env` and in wrangler config (`d1_databases[].binding`). Resolved at call-time off `env` via the `bindings` plugin. |
 | `[key].migrations` | `string` | `undefined` | Directory (relative to project root) holding `.sql` migration files. **Deploy-time metadata only** — surfaced via `deployManifest()`, never read at request time. Omit when there are none. |
+| `[key].jurisdiction` | `"eu" \| "fedramp"` | `undefined` | Data jurisdiction the database is created in. **Deploy-time metadata only** — surfaced via `deployManifest()`, never read at request time. Set at creation only: a D1 jurisdiction cannot be changed later. Omit for Cloudflare's default placement. |
 | `[key].default` | `boolean` | `false` | Marks this instance the default when more than one database is configured. |
 
 ```typescript
@@ -45,6 +46,16 @@ d1: {
   analytics: { name: "tracker-analytics", binding: "ANALYTICS" }
 }
 ```
+
+To create a database in a data jurisdiction, set `jurisdiction`:
+
+```typescript
+d1: {
+  main: { name: "tracker-db", binding: "DB", jurisdiction: "eu" }
+}
+```
+
+A D1 jurisdiction is set when the database is created and cannot be changed later. To move an existing database to another jurisdiction, use another name, or delete the database and deploy again.
 
 `d1` declares `depends: [bindingsPlugin]`, but you do **not** list `bindingsPlugin` yourself: `bindings` is a framework default shipped by every `createApp` from `@moku-labs/worker`, so the dependency is already satisfied. Adding it again throws `TypeError: [worker] Duplicate plugin name: "bindings"`.
 
@@ -123,13 +134,15 @@ Select a configured database by its logical key, returning the `query` / `first`
 await app.d1.use("analytics").run(env, "INSERT INTO events (name) VALUES (?)", "click");
 ```
 
-### `deployManifest(): Array<{ kind: "d1"; name: string; binding: string; migrations?: string }>`
+### `deployManifest(): Array<{ kind: "d1"; name: string; binding: string; migrations?: string; jurisdiction?: "eu" | "fedramp" }>`
 
-Return this plugin's own deploy metadata — **one entry per configured database**. **Build-time only** — it takes no `env`. The deploy pipeline reads it via `ctx.require(d1Plugin).deployManifest()` rather than inspecting `d1`'s config directly. `kind` is pinned to the literal `"d1"` so deploy can discriminate resource kinds.
+Return this plugin's own deploy metadata — **one entry per configured database**. The `migrations` and `jurisdiction` keys are present only when the instance sets them (never `undefined`). **Build-time only** — it takes no `env`. The deploy pipeline reads it via `ctx.require(d1Plugin).deployManifest()` rather than inspecting `d1`'s config directly. `kind` is pinned to the literal `"d1"` so deploy can discriminate resource kinds.
 
 ```typescript
 const m = app.d1.deployManifest();
 // => [{ kind: "d1", name: "tracker-db", binding: "DB", migrations: "db/migrations" }]
+// with jurisdiction: "eu" on the instance:
+// => [{ kind: "d1", name: "tracker-db", binding: "DB", jurisdiction: "eu" }]
 ```
 
 ## Events
@@ -150,9 +163,9 @@ let db: D1.D1DatabaseApi;
 | Type | Shape | Purpose |
 |---|---|---|
 | `D1.Config` | `Record<string, D1Instance>` | The plugin's configuration — a keyed map of database instances. |
-| `D1.D1Instance` | `{ name: string; binding: string; migrations?: string; default?: boolean }` | One configured database (a single map entry). |
+| `D1.D1Instance` | `{ name: string; binding: string; migrations?: string; jurisdiction?: "eu" \| "fedramp"; default?: boolean }` | One configured database (a single map entry). |
 | `D1.D1DatabaseApi` | `{ query, first, run, batch, prepare }` | The SQL surface bound to one database — the return type of `use(key)`. |
-| `D1.Api` | `D1DatabaseApi & { use(key): D1DatabaseApi; deployManifest() }` | The full `app.d1` surface: default-database methods, the `use` selector, and `deployManifest()` (which returns `Array<{ kind: "d1"; name; binding; migrations? }>`). |
+| `D1.Api` | `D1DatabaseApi & { use(key): D1DatabaseApi; deployManifest() }` | The full `app.d1` surface: default-database methods, the `use` selector, and `deployManifest()` (which returns `Array<{ kind: "d1"; name; binding; migrations?; jurisdiction? }>`). |
 | `D1.D1Ctx` | `PluginCtx<Config, Record<string, never>, WorkerEvents>` intersected with a narrow `require(bindingsPlugin)` | Internal API-factory context; not needed by consumers. |
 
 ## Usage

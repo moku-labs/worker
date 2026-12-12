@@ -10,6 +10,13 @@ vi.mock("../../../runner", () => ({
   runWranglerYes: vi.fn().mockResolvedValue("")
 }));
 
+// Wraps the real adapter in a spy: behaviour is unchanged, but the call shape becomes observable.
+vi.mock("../../../providers/r2", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../../providers/r2")>();
+  return { ...actual, deleteR2: vi.fn(actual.deleteR2) };
+});
+
+import { deleteR2 } from "../../../providers/r2";
 import { runWrangler, runWranglerYes } from "../../../runner";
 
 describe("destroyResource", () => {
@@ -45,6 +52,31 @@ describe("destroyResource", () => {
     await destroyResource({ resource: { kind: "r2", name: "files-dev", binding: "FILES" } });
 
     expect(runWranglerYes).toHaveBeenCalledWith(["r2", "bucket", "delete", "files-dev"]);
+  });
+
+  it("calls deleteR2 with the name alone when the bucket has no jurisdiction", async () => {
+    vi.mocked(deleteR2).mockClear();
+
+    await destroyResource({ resource: { kind: "r2", name: "files-dev", binding: "FILES" } });
+
+    // Bug caught: the no-jurisdiction call shape changes (a second argument is always passed).
+    expect(vi.mocked(deleteR2).mock.calls).toEqual([["files-dev"]]);
+  });
+
+  it("passes the bucket's jurisdiction to the R2 delete", async () => {
+    // Bug caught: teardown asks the default jurisdiction for a bucket that lives in the EU.
+    await destroyResource({
+      resource: { kind: "r2", name: "files-dev", binding: "FILES", jurisdiction: "eu" }
+    });
+
+    expect(runWranglerYes).toHaveBeenCalledWith([
+      "r2",
+      "bucket",
+      "delete",
+      "files-dev",
+      "--jurisdiction",
+      "eu"
+    ]);
   });
 
   it("routes a queue ref to queues delete (auto-confirmed)", async () => {

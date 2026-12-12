@@ -33,6 +33,7 @@ import { fetchTurnExisting } from "../../../providers/turn";
 const emptyExisting = () => ({
   kv: new Map<string, string>(),
   d1: new Map<string, string>(),
+  d1Jurisdiction: new Map<string, string>(),
   r2: new Set<string>(),
   queue: new Set<string>()
 });
@@ -162,6 +163,155 @@ describe("planInfra", () => {
     );
 
     expect(listExisting).toHaveBeenCalledWith("test-token", "acc-123", new Set(["kv", "d1"]));
+  });
+
+  describe("jurisdiction", () => {
+    const euBucket = {
+      kind: "r2",
+      name: "kitto-analytics",
+      binding: "ANALYTICS_R2",
+      jurisdiction: "eu"
+    } as const;
+    const euDatabase = {
+      kind: "d1",
+      name: "kitto-db",
+      binding: "DB",
+      jurisdiction: "eu"
+    } as const;
+    const MISMATCH_ERROR =
+      '[worker] D1 database "kitto-db" exists in jurisdiction "default" but the config asks for "eu".\n' +
+      "  A D1 jurisdiction is set at creation and cannot be changed: use another name, or delete the database and deploy again.";
+
+    it("an EU-declared bucket present in the EU listing exists", async () => {
+      const existing = emptyExisting();
+      existing.r2.add("eu:kitto-analytics");
+      vi.mocked(listExisting).mockResolvedValue(existing);
+
+      const plan = await planInfra(makeCtx("acc-123"), manifest([euBucket]));
+
+      expect(plan.exists).toEqual([{ resource: euBucket }]);
+      expect(plan.missing).toEqual([]);
+    });
+
+    it("an EU-declared bucket whose name exists only in the default listing is missing", async () => {
+      const existing = emptyExisting();
+      existing.r2.add("kitto-analytics");
+      vi.mocked(listExisting).mockResolvedValue(existing);
+
+      const plan = await planInfra(makeCtx("acc-123"), manifest([euBucket]));
+
+      // Bug caught: the same-name default bucket is adopted, and the app binds the wrong bucket.
+      expect(plan.missing).toEqual([euBucket]);
+      expect(plan.exists).toEqual([]);
+    });
+
+    it("lists R2 with the declared jurisdiction as the fourth argument", async () => {
+      vi.mocked(listExisting).mockResolvedValue(emptyExisting());
+
+      await planInfra(makeCtx("acc-123"), manifest([euBucket]));
+
+      expect(listExisting).toHaveBeenCalledWith("test-token", "acc-123", new Set(["r2"]), ["eu"]);
+    });
+
+    it("lists the default listing too when another r2 bucket declares no jurisdiction", async () => {
+      vi.mocked(listExisting).mockResolvedValue(emptyExisting());
+
+      await planInfra(
+        makeCtx("acc-123"),
+        manifest([euBucket, { kind: "r2", name: "kitto-plain", binding: "PLAIN" }])
+      );
+
+      // Bug caught: the plain bucket is looked for in a listing that was never fetched → re-created.
+      const fourth = vi.mocked(listExisting).mock.calls.at(-1)?.[3];
+      expect(fourth).toHaveLength(2);
+      expect(fourth).toEqual(expect.arrayContaining(["eu", undefined]));
+    });
+
+    it("calls listExisting with exactly three arguments when no r2 bucket declares a jurisdiction", async () => {
+      vi.mocked(listExisting).mockResolvedValue(emptyExisting());
+
+      await planInfra(
+        makeCtx("acc-123"),
+        manifest([{ kind: "r2", name: "kitto-plain", binding: "PLAIN" }])
+      );
+
+      // Bug caught: an extra `[undefined]` argument changes the call shape for apps that set none.
+      expect(vi.mocked(listExisting).mock.calls.at(-1)).toEqual([
+        "test-token",
+        "acc-123",
+        new Set(["r2"])
+      ]);
+    });
+
+    it("an EU-declared d1 whose listing reports eu exists, with its id", async () => {
+      const existing = emptyExisting();
+      existing.d1.set("kitto-db", "uuid-1");
+      existing.d1Jurisdiction.set("kitto-db", "eu");
+      vi.mocked(listExisting).mockResolvedValue(existing);
+
+      const plan = await planInfra(makeCtx("acc-123"), manifest([euDatabase]));
+
+      expect(plan.exists).toEqual([{ resource: euDatabase, id: "uuid-1" }]);
+    });
+
+    it("an EU-declared d1 whose listing reports no jurisdiction stops the preflight with the two-line error", async () => {
+      const existing = emptyExisting();
+      existing.d1.set("kitto-db", "uuid-1");
+      vi.mocked(listExisting).mockResolvedValue(existing);
+
+      // Bug caught: the deploy adopts a default-jurisdiction database as if it were the EU one.
+      const failure = await planInfra(makeCtx("acc-123"), manifest([euDatabase])).catch(
+        (error: unknown) => error
+      );
+
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toBe(MISMATCH_ERROR);
+    });
+
+    it("names the reported jurisdiction in the mismatch error when the database is in another one", async () => {
+      const existing = emptyExisting();
+      existing.d1.set("kitto-db", "uuid-1");
+      existing.d1Jurisdiction.set("kitto-db", "fedramp");
+      vi.mocked(listExisting).mockResolvedValue(existing);
+
+      await expect(planInfra(makeCtx("acc-123"), manifest([euDatabase]))).rejects.toThrow(
+        'exists in jurisdiction "fedramp" but the config asks for "eu".'
+      );
+    });
+
+    it("the same mismatch with strictJurisdiction: false does not throw and the database exists", async () => {
+      const existing = emptyExisting();
+      existing.d1.set("kitto-db", "uuid-1");
+      vi.mocked(listExisting).mockResolvedValue(existing);
+
+      const plan = await planInfra(makeCtx("acc-123"), manifest([euDatabase]), {
+        strictJurisdiction: false
+      });
+
+      // Bug caught: a stage whose database is in the wrong jurisdiction cannot be torn down.
+      expect(plan.exists).toEqual([{ resource: euDatabase, id: "uuid-1" }]);
+    });
+
+    it("a d1 with no declared jurisdiction is adopted whatever the listing reports", async () => {
+      const existing = emptyExisting();
+      existing.d1.set("kitto-db", "uuid-1");
+      existing.d1Jurisdiction.set("kitto-db", "eu");
+      vi.mocked(listExisting).mockResolvedValue(existing);
+      const plain = { kind: "d1", name: "kitto-db", binding: "DB" } as const;
+
+      const plan = await planInfra(makeCtx("acc-123"), manifest([plain]));
+
+      // Bug caught: apps that never set a jurisdiction start failing their preflight.
+      expect(plan.exists).toEqual([{ resource: plain, id: "uuid-1" }]);
+    });
+
+    it("an EU-declared d1 that does not exist yet is missing, not an error", async () => {
+      vi.mocked(listExisting).mockResolvedValue(emptyExisting());
+
+      const plan = await planInfra(makeCtx("acc-123"), manifest([euDatabase]));
+
+      expect(plan.missing).toEqual([euDatabase]);
+    });
   });
 
   it("judges a turn resource by the WORKER'S BOUND SECRETS — both bound → exists (id captured when a same-name key is found)", async () => {

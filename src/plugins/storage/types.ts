@@ -23,6 +23,11 @@ export type R2Instance = {
   binding: string;
   /** Directory uploaded to this bucket at deploy (deploy metadata only). */
   upload?: string;
+  /**
+   * Data jurisdiction the bucket is created in and bound with. Deploy metadata only — never read at
+   * run time. Set at creation; it cannot be changed later.
+   */
+  jurisdiction?: "eu" | "fedramp";
   /** Marks this instance the default when more than one is configured. */
   default?: boolean;
 };
@@ -107,11 +112,23 @@ export type StorageApi = StorageBucketApi & {
   use(key: string): StorageBucketApi;
   /**
    * Returns this plugin's own deploy metadata (one entry per configured bucket), read by the deploy
-   * plugin. Build-time only — takes no env.
+   * plugin. Build-time only — takes no env. The `upload` and `jurisdiction` keys are present only when
+   * the instance sets them (never `undefined`).
    *
    * @returns One r2 deploy descriptor per configured instance.
+   * @example
+   * ```typescript
+   * app.storage.deployManifest();
+   * // [{ kind: "r2", name: "kitto-analytics", binding: "ANALYTICS_R2", jurisdiction: "eu" }]
+   * ```
    */
-  deployManifest(): Array<{ kind: "r2"; name: string; binding: string; upload?: string }>;
+  deployManifest(): Array<{
+    kind: "r2";
+    name: string;
+    binding: string;
+    upload?: string;
+    jurisdiction?: "eu" | "fedramp";
+  }>;
 };
 
 /**

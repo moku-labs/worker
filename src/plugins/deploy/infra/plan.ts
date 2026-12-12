@@ -7,9 +7,17 @@
  * imported by the runtime Worker bundle.
  */
 import { fetchTurnExisting, turnExists } from "../providers/turn";
-import type { Ctx, ExternalManifest, InfraPlan, ProvisionedRef, ResourceManifest } from "../types";
+import type {
+  Ctx,
+  ExternalManifest,
+  InfraPlan,
+  Jurisdiction,
+  ProvisionedRef,
+  ResourceManifest
+} from "../types";
 import type { ExistingResources, ListableKind } from "./cloudflare";
 import { listExisting, resolveAccount } from "./cloudflare";
+import { r2Key } from "./keys";
 
 /**
  * An account-LISTABLE resource — every kind except a Durable Object (ships with the Worker) and a
@@ -47,7 +55,7 @@ const checkExisting = (
       return id === undefined ? { exists: false } : { exists: true, id };
     }
     case "r2": {
-      return { exists: existing.r2.has(resource.name) };
+      return { exists: existing.r2.has(r2Key(resource.name, resource.jurisdiction)) };
     }
     case "queue": {
       return { exists: existing.queue.has(resource.name) };
@@ -144,19 +152,86 @@ const partitionResources = (
 };
 
 /**
+ * The distinct R2 jurisdictions the manifest's buckets declare (`undefined` for a bucket without
+ * one), in first-seen order — or `undefined` when NO bucket declares a jurisdiction, so the caller
+ * keeps the plain three-argument `listExisting` call of an app that sets none.
+ *
+ * @param resources - The manifest's declared resources.
+ * @returns The jurisdictions to list, or `undefined` when none is declared.
+ * @example
+ * ```ts
+ * r2Jurisdictions([{ kind: "r2", name: "a", binding: "A", jurisdiction: "eu" }]); // ["eu"]
+ * ```
+ */
+const r2Jurisdictions = (
+  resources: ResourceManifest[]
+): Array<Jurisdiction | undefined> | undefined => {
+  const buckets = resources.filter(
+    (resource): resource is Extract<ResourceManifest, { kind: "r2" }> => resource.kind === "r2"
+  );
+  if (!buckets.some(bucket => bucket.jurisdiction !== undefined)) return undefined;
+  return [...new Set(buckets.map(bucket => bucket.jurisdiction))];
+};
+
+/**
+ * Stop the preflight when a declared D1 jurisdiction disagrees with the existing database of the same
+ * name: a D1 jurisdiction is set at creation and cannot be changed, so adopting it would silently
+ * leave the data outside the declared jurisdiction. A d1 resource that declares none is adopted as
+ * before, whatever the database reports.
+ *
+ * @param resources - The manifest's declared resources.
+ * @param existing - The account listing (names → ids, names → reported jurisdictions).
+ * @throws {Error} When an existing database reports a jurisdiction other than the declared one.
+ * @example
+ * ```ts
+ * const resources = [{ kind: "d1", name: "db-dev", binding: "DB", jurisdiction: "eu" }];
+ * const existing = { d1: new Map([["db-dev", "uuid-1"]]), d1Jurisdiction: new Map() }; // reports none
+ * assertD1Jurisdictions(resources, existing);
+ * // throws: [worker] D1 database "db-dev" exists in jurisdiction "default" but the config asks for "eu".
+ * //   A D1 jurisdiction is set at creation and cannot be changed: use another name, or delete the database and deploy again.
+ * ```
+ */
+const assertD1Jurisdictions = (
+  resources: ResourceManifest[],
+  existing: ExistingResources
+): void => {
+  for (const resource of resources) {
+    if (resource.kind !== "d1" || resource.jurisdiction === undefined) continue;
+    if (!existing.d1.has(resource.name)) continue;
+
+    const actual = existing.d1Jurisdiction.get(resource.name);
+    if (actual !== resource.jurisdiction) {
+      throw new Error(
+        `[worker] D1 database "${resource.name}" exists in jurisdiction "${actual ?? "default"}" but the config asks for "${resource.jurisdiction}".\n` +
+          "  A D1 jurisdiction is set at creation and cannot be changed: use another name, or delete the database and deploy again."
+      );
+    }
+  }
+};
+
+/**
  * Run the read-only infra preflight: resolve the account, list existing resources, diff against
  * the manifest, emit `provision:plan`, and return the plan. Writes nothing.
  *
  * @param ctx - The deploy plugin context (env + emit).
  * @param manifest - The assembled (or caller-supplied) deploy manifest.
+ * @param opts - Optional preflight options.
+ * @param opts.strictJurisdiction - Throw when a declared D1 jurisdiction disagrees with the existing
+ *   database of that name. Default `true`; teardown passes `false` because it deletes by name and a
+ *   mismatched database must stay destroyable.
  * @returns The infra plan: existing (with ids) vs missing vs ships-with-Worker (Durable Objects).
- * @throws {Error} When the token is absent/invalid or a Cloudflare listing fails.
+ * @throws {Error} When the token is absent/invalid, a Cloudflare listing fails, or (strict) a D1
+ *   database exists in another jurisdiction than the declared one.
  * @example
  * ```ts
  * const plan = await planInfra(ctx, manifest);
  * ```
  */
-export const planInfra = async (ctx: Ctx, manifest: ExternalManifest): Promise<InfraPlan> => {
+export const planInfra = async (
+  ctx: Ctx,
+  manifest: ExternalManifest,
+  opts?: { strictJurisdiction?: boolean }
+): Promise<InfraPlan> => {
   const token = ctx.env.require("CLOUDFLARE_API_TOKEN");
 
   // Use a pinned account id when the consumer provided one; else resolve the first accessible.
@@ -171,7 +246,16 @@ export const planInfra = async (ctx: Ctx, manifest: ExternalManifest): Promise<I
   for (const resource of manifest.resources) {
     if (resource.kind !== "do" && resource.kind !== "turn") kinds.add(resource.kind);
   }
-  const existing = await listExisting(token, account.id, kinds);
+  // R2 is listed per declared jurisdiction; with none declared the call keeps its three-argument shape.
+  const jurisdictions = r2Jurisdictions(manifest.resources);
+  const existing =
+    jurisdictions === undefined
+      ? await listExisting(token, account.id, kinds)
+      : await listExisting(token, account.id, kinds, jurisdictions);
+
+  if (opts?.strictJurisdiction ?? true) {
+    assertD1Jurisdictions(manifest.resources, existing);
+  }
 
   // TURN preflight — one fail-open read when any turn resource is declared: the worker's bound
   // secret names (the EXISTS truth — a hand-bound key counts, a secretless same-name key does not)

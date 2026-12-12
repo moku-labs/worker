@@ -7,6 +7,9 @@
  * Uses the global `fetch`; node-only, never imported by the runtime Worker bundle.
  */
 
+import type { Jurisdiction } from "../types";
+import { r2Key } from "./keys";
+
 const API_BASE = "https://api.cloudflare.com/client/v4";
 
 /** Cloudflare API response envelope (the `result` shape varies per endpoint). */
@@ -21,6 +24,7 @@ type CfEnvelope = {
  *
  * @param token - The Cloudflare API token (CLOUDFLARE_API_TOKEN).
  * @param path - API path beneath the v4 base (e.g. "/accounts").
+ * @param headers - Extra request headers merged over the defaults (e.g. `cf-r2-jurisdiction`).
  * @returns The unwrapped `result` payload, typed by the caller.
  * @throws {Error} When the HTTP request fails or the API reports `success: false`.
  * @example
@@ -28,9 +32,17 @@ type CfEnvelope = {
  * const accounts = await cfGet<Array<{ id: string }>>(token, "/accounts");
  * ```
  */
-const cfGet = async <T>(token: string, path: string): Promise<T> => {
+const cfGet = async <T>(
+  token: string,
+  path: string,
+  headers: Record<string, string> = {}
+): Promise<T> => {
   const response = await fetch(`${API_BASE}${path}`, {
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      ...headers
+    }
   });
 
   const body = (await response.json()) as CfEnvelope;
@@ -129,21 +141,69 @@ export type ExistingResources = {
   kv: Map<string, string>;
   /** Existing D1 databases: name → database id (uuid). */
   d1: Map<string, string>;
-  /** Existing R2 bucket names. */
+  /**
+   * Jurisdiction each existing D1 database reports: name → jurisdiction. Only databases whose
+   * listing carries a non-empty string `jurisdiction` appear (`null`, absent and `""` are not stored).
+   */
+  d1Jurisdiction: Map<string, string>;
+  /** Existing R2 buckets as {@link r2Key} keys — the bare name for a default bucket, `<j>:<name>` otherwise. */
   r2: Set<string>;
   /** Existing queue names. */
   queue: Set<string>;
+};
+
+/** A D1 database as the Cloudflare list reports it. */
+type D1ListItem = { uuid: string; name: string; jurisdiction?: string | null };
+
+/** An R2 bucket as the Cloudflare list reports it. */
+type R2ListItem = { name: string; jurisdiction?: string };
+
+/**
+ * List the R2 buckets once per requested jurisdiction and index each under {@link r2Key}. The R2 list
+ * is per jurisdiction: a default request sends no extra header, a jurisdiction sends
+ * `cf-r2-jurisdiction`. A bucket's own reported `jurisdiction` wins over the requested one.
+ *
+ * @param token - The Cloudflare API token.
+ * @param base - The account-scoped API path (`/accounts/{id}`).
+ * @param jurisdictions - The jurisdictions to list (`undefined` = the default listing).
+ * @returns The {@link r2Key} keys of every listed bucket.
+ * @throws {Error} When any listing request fails.
+ * @example
+ * ```ts
+ * const keys = await listR2Buckets(token, "/accounts/acc-1", [undefined, "eu"]);
+ * ```
+ */
+const listR2Buckets = async (
+  token: string,
+  base: string,
+  jurisdictions: ReadonlyArray<Jurisdiction | undefined>
+): Promise<Set<string>> => {
+  const listings = await Promise.all(
+    jurisdictions.map(async jurisdiction => {
+      const result = await cfGet<{ buckets?: R2ListItem[] }>(
+        token,
+        `${base}/r2/buckets`,
+        jurisdiction === undefined ? {} : { "cf-r2-jurisdiction": jurisdiction }
+      );
+      return (result.buckets ?? []).map(bucket =>
+        r2Key(bucket.name, bucket.jurisdiction ?? jurisdiction)
+      );
+    })
+  );
+  return new Set(listings.flat());
 };
 
 /**
  * List the resources that already exist in the account, querying ONLY the kinds the app declares
  * (one request per declared kind, in parallel), indexed for the preflight diff. Scoping to the
  * declared kinds keeps the API token minimal — an app with only KV never lists (and so never needs
- * read permission on) D1, R2, or Queues.
+ * read permission on) D1, R2, or Queues. R2 is listed once per requested jurisdiction.
  *
  * @param token - The Cloudflare API token.
  * @param accountId - The Cloudflare account id to scope the listings to.
  * @param kinds - The resource kinds present in the manifest (the only kinds queried).
+ * @param r2Jurisdictions - The R2 jurisdictions to list; `undefined` is the default listing (no
+ *   extra header). Defaults to the default listing only.
  * @returns The existing resources, indexed by kind (un-queried kinds resolve empty).
  * @throws {Error} When any listing request fails.
  * @example
@@ -155,7 +215,8 @@ export type ExistingResources = {
 export const listExisting = async (
   token: string,
   accountId: string,
-  kinds: ReadonlySet<ListableKind>
+  kinds: ReadonlySet<ListableKind>,
+  r2Jurisdictions: ReadonlyArray<Jurisdiction | undefined> = [undefined]
 ): Promise<ExistingResources> => {
   const base = `/accounts/${accountId}`;
   const [kv, d1, r2, queues] = await Promise.all([
@@ -163,20 +224,28 @@ export const listExisting = async (
       ? cfGet<Array<{ id: string; title: string }>>(token, `${base}/storage/kv/namespaces`)
       : Promise.resolve<Array<{ id: string; title: string }>>([]),
     kinds.has("d1")
-      ? cfGet<Array<{ uuid: string; name: string }>>(token, `${base}/d1/database`)
-      : Promise.resolve<Array<{ uuid: string; name: string }>>([]),
+      ? cfGet<D1ListItem[]>(token, `${base}/d1/database`)
+      : Promise.resolve<D1ListItem[]>([]),
     kinds.has("r2")
-      ? cfGet<{ buckets?: Array<{ name: string }> }>(token, `${base}/r2/buckets`)
-      : Promise.resolve<{ buckets?: Array<{ name: string }> }>({}),
+      ? listR2Buckets(token, base, r2Jurisdictions)
+      : Promise.resolve(new Set<string>()),
     kinds.has("queue")
       ? cfGet<Array<{ queue_name: string }>>(token, `${base}/queues`)
       : Promise.resolve<Array<{ queue_name: string }>>([])
   ]);
 
+  const d1Jurisdiction = new Map<string, string>();
+  for (const database of d1) {
+    if (typeof database.jurisdiction === "string" && database.jurisdiction !== "") {
+      d1Jurisdiction.set(database.name, database.jurisdiction);
+    }
+  }
+
   return {
     kv: new Map(kv.map(namespace => [namespace.title, namespace.id])),
     d1: new Map(d1.map(database => [database.name, database.uuid])),
-    r2: new Set((r2.buckets ?? []).map(bucket => bucket.name)),
+    d1Jurisdiction,
+    r2,
     queue: new Set(queues.map(queue => queue.queue_name))
   };
 };

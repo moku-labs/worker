@@ -188,10 +188,12 @@ The pipeline consumes a single `ExternalManifest`, assembled from the per-instan
 
 ```typescript
 // @moku-labs/worker
+export type Jurisdiction = "eu" | "fedramp";
+
 export type ResourceManifest =
-  | { kind: "r2"; name: string; binding: string; upload?: string }
+  | { kind: "r2"; name: string; binding: string; upload?: string; jurisdiction?: Jurisdiction }
   | { kind: "kv"; name: string; binding: string }
-  | { kind: "d1"; name: string; binding: string; migrations?: string }
+  | { kind: "d1"; name: string; binding: string; migrations?: string; jurisdiction?: Jurisdiction }
   | { kind: "queue"; name: string; binding: string; consumer?: boolean; maxBatchTimeout?: number }
   | { kind: "do"; binding: string; className: string };
 
@@ -212,9 +214,9 @@ Each `deployManifest()` returns an **array** (one entry per configured instance)
 
 | Plugin | `deployManifest()` entry | Provisioning (`wrangler …`) | wrangler config section |
 |---|---|---|---|
-| `storage` | `{ kind: "r2", name, binding, upload? }` | `r2 bucket create <name>`; then, if `upload` is set, `r2 object put <name>/<key> --file <path>` per file | `r2_buckets: [{ binding, bucket_name: name }]` |
+| `storage` | `{ kind: "r2", name, binding, upload?, jurisdiction? }` | `r2 bucket create <name> [--jurisdiction <j>]`; then, if `upload` is set, `r2 object put <name>/<key> --file <path> [--jurisdiction <j>]` per file | `r2_buckets: [{ binding, bucket_name: name, jurisdiction? }]` |
 | `kv` | `{ kind: "kv", name, binding }` | `kv namespace create <name>` (captures the namespace `id`) | `kv_namespaces: [{ binding, id? }]` (`id` omitted until captured) |
-| `d1` | `{ kind: "d1", name, binding, migrations? }` | `d1 create <name>` (captures `database_id`); then, if `migrations` is set, `d1 migrations apply <name> --local` | `d1_databases: [{ binding, database_name: name, database_id?, migrations_dir? }]` |
+| `d1` | `{ kind: "d1", name, binding, migrations?, jurisdiction? }` | `d1 create <name> [--jurisdiction <j>]` (captures `database_id`); then, if `migrations` is set, `d1 migrations apply <name> --local` | `d1_databases: [{ binding, database_name: name, database_id?, migrations_dir? }]` |
 | `queues` | `{ kind: "queue", name, binding, consumer?, maxBatchTimeout? }` | `queues create <name>` per queue | `queues: { producers: [{ queue: name, binding }], consumers?: [{ queue: name, max_batch_timeout? }] }` |
 | `durableObjects` | `{ kind: "do", binding, className }` | none — config-only (no `wrangler do create` command exists) | `durable_objects: { bindings: [{ name: binding, class_name: className }] }` + auto `migrations: [{ tag: "v1", new_sqlite_classes: [className…] }]` |
 
@@ -224,6 +226,30 @@ Notes on the generated config:
 - **Queue consumers** — a queue whose instance declares an `onMessage` (flagged `consumer: true`) is also written as a wrangler `consumers` entry (carrying `max_batch_timeout` when set) so this Worker actually receives its messages; a producer-only queue gets only a `producers` entry.
 - **Durable Objects** entries are `{ name: <binding>, class_name: <className> }` per instance, plus a single auto-derived `v1` migration registering every `className` as a SQLite-backed class (wrangler requires a migration for each DO class).
 - The `name` used in `provision:resource` events is the resource's stage-suffixed `name` for the provisioned kinds (`kv` / `r2` / `d1` / `queue`), or the exported `className` for a Durable Object.
+
+### Jurisdiction
+
+A storage (R2) or d1 instance may set `jurisdiction: "eu" | "fedramp"`; its `deployManifest()` hands it to `deploy`, which carries it through the pipeline. An app that sets none gets byte-identical wrangler arguments, API calls and generated config.
+
+| Step | R2 bucket | D1 database |
+|---|---|---|
+| Preflight list | one `GET /accounts/{id}/r2/buckets` per declared jurisdiction, sent as the `cf-r2-jurisdiction` header; a bucket counts as existing only in its declared jurisdiction (a same-name bucket elsewhere is "missing", not adopted) | one `GET /accounts/{id}/d1/database` (no filter exists); the reported `jurisdiction` is compared with the declared one |
+| Create | `r2 bucket create <name> --jurisdiction <j>` | `d1 create <name> --jurisdiction <j>` |
+| Generated config | `r2_buckets` entry gains `jurisdiction: "<j>"` (the binding needs it) | `d1_databases` entry is unchanged: a D1 binding has no jurisdiction key |
+| Upload | `r2 object put … --file <path> --jurisdiction <j>` for every file | n/a |
+| Teardown | `r2 bucket delete <name> --jurisdiction <j>` | `d1 delete <name> -y` (wrangler has no flag) |
+
+- **D1 mismatch stops the preflight.** A jurisdiction is set when a D1 database is created and **cannot be changed**. When the config declares one and a database of the same (stage-qualified) name already exists in another jurisdiction (or reports none), the deploy preflight throws before anything is created:
+
+  ```
+  [worker] D1 database "<name>" exists in jurisdiction "<actual, or default>" but the config asks for "<declared>".
+    A D1 jurisdiction is set at creation and cannot be changed: use another name, or delete the database and deploy again.
+  ```
+
+  A d1 instance that declares no jurisdiction is adopted as before, whatever the database reports. `checkInfra()` and `run()` use this strict preflight; `destroy()` does not (teardown is by name, so a mismatched database stays destroyable).
+- **An R2 bucket cannot move either.** A same-name bucket in another jurisdiction is not an error by itself: it is not in the declared jurisdiction's listing, so the bucket is created there; if Cloudflare refuses the create, the refusal shows up in the provision result's `failed` list like any other create failure.
+- **Wrangler version.** The installed `wrangler` must know `--jurisdiction`; an older one rejects the create, which shows as a failed resource. The peer range (`wrangler >=3`) is unchanged.
+- The plan and teardown panels do not show the jurisdiction next to the name (a known follow-up).
 
 ### Universal / non-moku path
 
@@ -278,7 +304,9 @@ const app = createApp({
   ],
   pluginConfigs: {
     storage: {
-      assets: { name: "my-worker-assets", binding: "ASSETS", upload: "./public" }
+      assets: { name: "my-worker-assets", binding: "ASSETS", upload: "./public" },
+      // Optional: create and bind the bucket in the EU (see "Jurisdiction").
+      analytics: { name: "my-worker-analytics", binding: "ANALYTICS_R2", jurisdiction: "eu" }
     },
     kv: {
       cache: { name: "my-worker-cache", binding: "CACHE" }

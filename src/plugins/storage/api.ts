@@ -123,7 +123,8 @@ export const createStorageApi = (ctx: StorageCtx): StorageApi => {
         kind: "r2" as const,
         name: instance.name,
         binding: instance.binding,
-        ...(instance.upload === undefined ? {} : { upload: instance.upload })
+        ...(instance.upload === undefined ? {} : { upload: instance.upload }),
+        ...(instance.jurisdiction === undefined ? {} : { jurisdiction: instance.jurisdiction })
       }))
   };
 };

@@ -35,8 +35,8 @@ const parseJsonc = (source: string): Record<string, unknown> => {
 
 /** A wrangler KV namespace entry. `id` is omitted (not "") when no real namespace id is known. */
 type KvEntry = { binding: string; id?: string; preview_id?: string };
-/** A wrangler R2 bucket entry. */
-type R2Entry = { binding: string; bucket_name: string };
+/** A wrangler R2 bucket entry. `jurisdiction` is present only for a bucket created in one. */
+type R2Entry = { binding: string; bucket_name: string; jurisdiction?: string };
 /** A wrangler D1 database entry. */
 type D1Entry = {
   binding: string;
@@ -81,10 +81,11 @@ const buildKvNamespaces = (resources: ResourceManifest[], ids: Record<string, st
  * Build the wrangler `r2_buckets` array from the manifest's r2 resources.
  *
  * @param resources - All resource descriptors from the manifest.
- * @returns One wrangler R2 bucket entry per r2 resource.
+ * @returns One wrangler R2 bucket entry per r2 resource; `jurisdiction` is the entry's last key and
+ *   present only when the resource declares one (wrangler needs it to bind a non-default bucket).
  * @example
  * ```ts
- * const r2 = buildR2Buckets([{ kind: "r2", name: "tracker-files", binding: "FILES" }]);
+ * const r2 = buildR2Buckets([{ kind: "r2", name: "tracker-files", binding: "FILES", jurisdiction: "eu" }]);
  * ```
  */
 const buildR2Buckets = (resources: ResourceManifest[]): R2Entry[] =>
@@ -92,17 +93,21 @@ const buildR2Buckets = (resources: ResourceManifest[]): R2Entry[] =>
     .filter(
       (resource): resource is Extract<ResourceManifest, { kind: "r2" }> => resource.kind === "r2"
     )
-    .map(resource => ({
-      binding: resource.binding,
-      bucket_name: resource.name
-    }));
+    .map(resource => {
+      const entry: R2Entry = { binding: resource.binding, bucket_name: resource.name };
+      if (resource.jurisdiction !== undefined) {
+        entry.jurisdiction = resource.jurisdiction;
+      }
+      return entry;
+    });
 
 /**
  * Build the wrangler `d1_databases` array from the manifest's d1 resources.
  *
  * @param resources - All resource descriptors from the manifest.
  * @param ids - Captured Cloudflare ids keyed by binding; the entry's `database_id` is filled from here.
- * @returns One wrangler D1 database entry per d1 resource (migrations_dir set when present).
+ * @returns One wrangler D1 database entry per d1 resource (migrations_dir set when present). A D1
+ *   binding has no jurisdiction key, so none is written even when the resource declares one.
  * @example
  * ```ts
  * const d1 = buildD1Databases([{ kind: "d1", name: "tracker-db", binding: "DB" }], { DB: "uuid-1234" });

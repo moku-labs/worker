@@ -729,6 +729,18 @@ describe("createDeployApi", () => {
       expect(writeWranglerConfig).not.toHaveBeenCalled();
     });
 
+    it("checkInfra and run keep the strict default call shape planInfra(ctx, manifest)", async () => {
+      const ctx = createMockCtx({ has: () => false });
+      const api = createDeployApi(ctx);
+
+      await api.checkInfra();
+      expect(vi.mocked(planInfra).mock.calls.at(-1)).toHaveLength(2);
+
+      await api.run();
+      // Bug caught: a lenient preflight on the deploy path lets a D1 jurisdiction mismatch through.
+      expect(vi.mocked(planInfra).mock.calls.at(-1)).toHaveLength(2);
+    });
+
     it("provisionInfra creates the missing resources and returns the result", async () => {
       const ctx = createMockCtx({ has: () => false });
       const api = createDeployApi(ctx);
@@ -1650,6 +1662,20 @@ describe("createDeployApi", () => {
       expect(workerOrder).toBeLessThan(firstResourceOrder);
     });
 
+    it("plans the teardown with strictJurisdiction: false so a mismatched D1 stage stays destroyable", async () => {
+      vi.mocked(promptLine).mockResolvedValueOnce("dev");
+      const ctx = createMockCtx();
+      const api = createDeployApi(ctx);
+
+      await api.destroy({ stage: "dev" });
+
+      // Bug caught: the strict preflight throws on a D1 in another jurisdiction and the stage can
+      // never be deleted by the tool.
+      expect(planInfra).toHaveBeenCalledWith(ctx, expect.anything(), {
+        strictJurisdiction: false
+      });
+    });
+
     it("detaches the queue consumer before deleting the Worker (breaks the queue↔Worker cycle)", async () => {
       vi.mocked(planInfra).mockResolvedValueOnce({
         account: "acct",
@@ -1825,6 +1851,30 @@ describe("createDeployApi", () => {
 
       // Default mock stage is "test" → the r2 bucket name "assets" is suffixed → "assets-test".
       expect(uploadDirToR2).toHaveBeenCalledWith("assets-test", "./public");
+    });
+
+    it("passes the r2 jurisdiction to uploadDirToR2 as the third argument", async () => {
+      const ctx = createMockCtx({ has: () => false });
+      const api = createDeployApi(ctx);
+
+      await api.run({
+        manifest: {
+          name: "w",
+          compatibilityDate: "2026-06-17",
+          resources: [
+            {
+              kind: "r2",
+              name: "assets-eu",
+              binding: "ASSETS",
+              upload: "./public",
+              jurisdiction: "eu"
+            }
+          ]
+        }
+      });
+
+      // Bug caught: files are put into a default-jurisdiction bucket that does not exist.
+      expect(uploadDirToR2).toHaveBeenCalledWith("assets-eu", "./public", "eu");
     });
   });
 

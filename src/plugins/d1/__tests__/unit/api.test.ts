@@ -396,6 +396,29 @@ describe("createD1Api", () => {
       expect(entry).not.toHaveProperty("migrations");
     });
 
+    it("carries jurisdiction into the entry when the instance sets it", () => {
+      const ctx = createMockCtx({
+        config: { main: { name: "tracker-db", binding: "DB", jurisdiction: "eu" } }
+      });
+      const api = createD1Api(ctx);
+
+      const [entry] = api.deployManifest();
+
+      expect(entry).toEqual({ kind: "d1", name: "tracker-db", binding: "DB", jurisdiction: "eu" });
+    });
+
+    it("has no jurisdiction key at all when the instance does not set it", () => {
+      const ctx = createMockCtx({
+        config: { main: { name: "tracker-db", binding: "DB", migrations: "db/migrations" } }
+      });
+      const api = createD1Api(ctx);
+
+      const [entry] = api.deployManifest();
+
+      expect(entry).toBeDefined();
+      expect("jurisdiction" in (entry as object)).toBe(false);
+    });
+
     it("returns one entry per configured instance, order preserved", () => {
       const ctx = createMockCtx({
         config: {
@@ -605,10 +628,23 @@ describe("createD1Api", () => {
       const manifest = api.deployManifest();
 
       expectTypeOf(manifest).toEqualTypeOf<
-        Array<{ kind: "d1"; name: string; binding: string; migrations?: string }>
+        Array<{
+          kind: "d1";
+          name: string;
+          binding: string;
+          migrations?: string;
+          jurisdiction?: "eu" | "fedramp";
+        }>
       >();
       expectTypeOf(manifest[0]).toEqualTypeOf<
-        { kind: "d1"; name: string; binding: string; migrations?: string } | undefined
+        | {
+            kind: "d1";
+            name: string;
+            binding: string;
+            migrations?: string;
+            jurisdiction?: "eu" | "fedramp";
+          }
+        | undefined
       >();
     });
 

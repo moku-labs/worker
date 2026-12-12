@@ -21,6 +21,12 @@ export type D1Instance = {
   binding: string;
   /** Migrations directory; deploy-time metadata only. Omit when there are none. */
   migrations?: string;
+  /**
+   * Data jurisdiction the database is created in. Deploy-time metadata only — never read at request
+   * time. A D1 jurisdiction is set when the database is created and cannot be changed later. Omit
+   * for Cloudflare's default placement.
+   */
+  jurisdiction?: "eu" | "fedramp";
   /** Marks this instance the default when more than one is configured. */
   default?: boolean;
 };
@@ -112,9 +118,21 @@ export type Api = D1DatabaseApi & {
    * Return this plugin's deploy metadata (one entry per configured database), read by the deploy
    * plugin. Build-time only — takes no `env`.
    *
-   * @returns One d1 deploy descriptor per configured instance.
+   * @returns One d1 deploy descriptor per configured instance; `migrations` and `jurisdiction` are
+   * present only when the instance sets them.
+   * @example
+   * ```ts
+   * const manifest = app.d1.deployManifest();
+   * // [{ kind: "d1", name: "tracker-db", binding: "DB", jurisdiction: "eu" }]
+   * ```
    */
-  deployManifest(): Array<{ kind: "d1"; name: string; binding: string; migrations?: string }>;
+  deployManifest(): Array<{
+    kind: "d1";
+    name: string;
+    binding: string;
+    migrations?: string;
+    jurisdiction?: "eu" | "fedramp";
+  }>;
 };
 
 /**

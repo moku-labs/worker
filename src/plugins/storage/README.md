@@ -22,6 +22,7 @@ The plugin holds **no state** and emits **no events**. `env` is never stored —
 | `[key].name` | `string` | — | Base Cloudflare R2 bucket name (stage-suffixed at deploy); surfaced via `deployManifest()`. |
 | `[key].binding` | `string` | — | Name of the `R2Bucket` binding resolved off the per-request `env` (e.g. `env.FILES`). |
 | `[key].upload` | `string` | `undefined` | Directory uploaded to this bucket at deploy time. **Deploy metadata only** — surfaced to the `deploy` plugin via `deployManifest()`; never read by the runtime API. Omit to upload nothing. |
+| `[key].jurisdiction` | `"eu" \| "fedramp"` | `undefined` | The bucket's data jurisdiction. **Deploy metadata only** — surfaced to the `deploy` plugin via `deployManifest()`; never read by the runtime API. Set when the bucket is created and cannot be changed later. Omit for the default jurisdiction. |
 | `[key].default` | `boolean` | `false` | Marks this instance the default when more than one bucket is configured. |
 
 ```typescript
@@ -35,6 +36,14 @@ const app = createApp({
     }
   }
 });
+```
+
+To keep a bucket's data in a jurisdiction, set `jurisdiction`:
+
+```typescript
+storage: {
+  analytics: { name: "kitto-analytics", binding: "ANALYTICS_R2", jurisdiction: "eu" }
+}
 ```
 
 With a single entry, `files` is automatically the default. With more than one bucket, mark exactly one `default: true`:
@@ -99,13 +108,14 @@ await app.storage.use("uploads").put(env, "avatar.png", request.body);
 const obj = await app.storage.use("uploads").get(env, "avatar.png");
 ```
 
-### `deployManifest(): Array<{ kind: "r2"; name: string; binding: string; upload?: string }>`
+### `deployManifest(): Array<{ kind: "r2"; name: string; binding: string; upload?: string; jurisdiction?: "eu" | "fedramp" }>`
 
-Returns this plugin's **own** deploy metadata — **one entry per configured bucket** — read from `ctx.config`. **Build-time only**: it never touches `env` or R2, so it is safe to call outside a request. The `deploy` plugin consumes it via `ctx.require(storagePlugin).deployManifest()` to learn which buckets to provision and which directories to upload.
+Returns this plugin's **own** deploy metadata — **one entry per configured bucket** — read from `ctx.config`. **Build-time only**: it never touches `env` or R2, so it is safe to call outside a request. The `deploy` plugin consumes it via `ctx.require(storagePlugin).deployManifest()` to learn which buckets to provision and which directories to upload. The `upload` and `jurisdiction` keys are present only when the instance sets them (never `undefined`).
 
 ```typescript
 const manifest = app.storage.deployManifest();
 // → [{ kind: "r2", name: "tracker-files", binding: "FILES", upload: "./public" }]
+// → [{ kind: "r2", name: "kitto-analytics", binding: "ANALYTICS_R2", jurisdiction: "eu" }]
 ```
 
 ## Events
@@ -119,9 +129,9 @@ The plugin's types are re-exported from the package barrel under the `Storage` n
 | Type | Shape | Notes |
 |---|---|---|
 | `StorageConfig` | `Record<string, R2Instance>` | Keyed map of bucket instances; the default config is `{}`. |
-| `R2Instance` | `{ name: string; binding: string; upload?: string; default?: boolean }` | One configured bucket (a single map entry). |
+| `R2Instance` | `{ name: string; binding: string; upload?: string; jurisdiction?: "eu" \| "fedramp"; default?: boolean }` | One configured bucket (a single map entry). |
 | `StorageBucketApi` | `{ get, put, delete, list }` | The object surface bound to one bucket — the return type of `use(key)`. |
-| `StorageApi` | `StorageBucketApi & { use(key): StorageBucketApi; deployManifest() }` | The full public env-first surface (the type of `app.storage`). `deployManifest()` returns `Array<{ kind: "r2"; name; binding; upload? }>`; `kind` is the `"r2"` discriminant the `deploy` plugin matches on. |
+| `StorageApi` | `StorageBucketApi & { use(key): StorageBucketApi; deployManifest() }` | The full public env-first surface (the type of `app.storage`). `deployManifest()` returns `Array<{ kind: "r2"; name; binding; upload?; jurisdiction? }>`; `kind` is the `"r2"` discriminant the `deploy` plugin matches on. |
 | `StorageProvider` | `{ get, put, delete, list }` | The adapter seam — the **key-first** internal interface both providers implement. Re-exported for handlers that want to type a provider directly. |
 
 R2 types (`R2Bucket`, `R2Object`, `R2ObjectBody`, `R2Objects`, `R2ListOptions`) are **ambient globals** from `@cloudflare/workers-types` (configured via tsconfig `types`). They are used unqualified throughout and are **never imported** — and never re-exported by this plugin.
@@ -168,7 +178,7 @@ export default {
 
 - **`bindings`** — the hard dependency. `storage` resolves the selected bucket's `R2Bucket` through `ctx.require(bindingsPlugin).require<R2Bucket>(env, pickInstance(ctx.config, key, "storage").binding)` on every call. `bindings` is a framework default, so this `depends: [bindingsPlugin]` requirement is satisfied automatically — do not add `bindingsPlugin` to your `plugins` array (it would throw a duplicate-plugin-name `TypeError`).
 - **`server`** — the typical caller. Handlers receive `env` and `require` on their context and pull `require(storagePlugin)` to serve or store objects, as in the Usage example above. `storage` does not depend on `server` — it is a passive resource any handler can use.
-- **`deploy`** — the build-time consumer of `deployManifest()`. When the `deploy` plugin is present it reads one `{ kind: "r2", name, binding, upload? }` per configured bucket to know which R2 buckets to provision and which `upload` directories to push at deploy time. `storage` never reads sibling `pluginConfigs`; it only exposes its own metadata for `deploy` to pull.
+- **`deploy`** — the build-time consumer of `deployManifest()`. When the `deploy` plugin is present it reads one `{ kind: "r2", name, binding, upload?, jurisdiction? }` per configured bucket to know which R2 buckets to provision (in which jurisdiction) and which `upload` directories to push at deploy time. `storage` never reads sibling `pluginConfigs`; it only exposes its own metadata for `deploy` to pull.
 
 ## Design notes
 
